@@ -1,0 +1,65 @@
+name: test
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+
+  build-sample:
+    name: Build sample package (OpenG Error Library)
+    runs-on: ubuntu-latest
+
+    defaults:
+      run:
+        shell: bash
+
+    container:
+      image: nationalinstruments/labview:2026q1patch2-linux
+
+    steps:
+      - name: Install git (needed by actions/checkout in the LabVIEW image)
+        run: apt-get update && apt-get install -y git
+
+      - name: Checkout this action
+        uses: actions/checkout@v4
+
+      - name: Checkout sample project
+        uses: actions/checkout@v4
+        with:
+          repository: vipm-io/OpenG-Error-Library
+          path: sample
+
+      - name: Build the sample VI Package
+        id: build
+        uses: ./
+        with:
+          path: sample/source
+          refresh: 'true'
+          install: |
+            sample/error.dragon
+          output_directory: dist
+          verbose: 'true'
+          # VIPM Linux builds currently ship on the preview channel; pin a known-good build.
+          vipm_release_type: preview
+          vipm_version: 26.3.0-3859
+
+      - name: Show outputs
+        run: |
+          echo "status=${{ steps.build.outputs.status }}"
+          echo "labview_version=${{ steps.build.outputs.labview_version }}"
+          echo "vipm_version=${{ steps.build.outputs.vipm_version }}"
+          echo "vip_path=${{ steps.build.outputs.vip_path }}"
+
+      - name: Fail if no package was produced
+        run: |
+          test -n "${{ steps.build.outputs.vip_path }}" || { echo "::error::no .vip produced"; exit 1; }
+          test -f "${{ steps.build.outputs.vip_path }}"
+
+      - name: Upload built package
+        uses: actions/upload-artifact@v4
+        with:
+          name: sample-vi-package
+          path: dist/*.vip

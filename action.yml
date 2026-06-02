@@ -1,0 +1,529 @@
+name: 'VIPM Build'
+description: 'Build a VI Package (.vip) with VIPM inside a LabVIEW Linux container'
+author: 'VIPM Community'
+
+branding:
+  icon: 'package'
+  color: 'blue'
+
+inputs:
+  path:
+    description: >-
+      Path to the build specification to build: a .vipb file, a .lvproj file,
+      or a directory containing exactly one .vipb (or one .lvproj). Resolved
+      relative to working_directory.
+    required: true
+
+  working_directory:
+    description: 'Directory to resolve paths from and run VIPM in.'
+    required: false
+    default: '.'
+
+  labview_version:
+    description: >-
+      LabVIEW version to build with. Optional: when empty, the highest LabVIEW
+      installed in the container is used. Accepts a year (e.g. "2020", "2026")
+      or a LabVIEW version number (e.g. "20.0", "24.1"). The value is validated
+      against the LabVIEW versions actually installed in the container.
+    required: false
+    default: ''
+  labview_bitness:
+    description: 'LabVIEW bitness: 32 or 64.'
+    required: false
+    default: '64'
+
+  # --- vipm build options (each maps to one flag; booleans accept true/1/yes/on) ---
+  version_number:
+    description: 'Override the package version (1-4 components, e.g. 1.2.3.4) -> --version-number.'
+    required: false
+    default: ''
+  build_number:
+    description: 'Override the build number (4th version component) -> --build-number.'
+    required: false
+    default: ''
+  debug:
+    description: 'Build in debug mode (preserves block diagrams / front panels) -> --debug.'
+    required: false
+    default: 'false'
+  no_deps:
+    description: 'Skip building dependencies -> --no-deps.'
+    required: false
+    default: 'false'
+  rebuild_deps:
+    description: 'Force rebuild of all dependencies -> --rebuild-deps.'
+    required: false
+    default: 'false'
+  allow_package_drift:
+    description: 'Allow builds when installed packages disagree with the manifest -> --allow-package-drift.'
+    required: false
+    default: 'false'
+  lvproj_build_spec:
+    description: 'Name of the build spec within a .lvproj -> --lvproj-build-spec.'
+    required: false
+    default: ''
+  lvproj_target:
+    description: 'Target within the .lvproj to scope the build spec lookup -> --lvproj-target.'
+    required: false
+    default: ''
+  timeout:
+    description: 'Maximum build time in seconds -> --timeout.'
+    required: false
+    default: ''
+  show_progress:
+    description: 'Force the progress bar on -> --show-progress.'
+    required: false
+    default: 'false'
+  verbose:
+    description: 'Show additional per-operation detail -> --verbose.'
+    required: false
+    default: 'true'
+  extra_args:
+    description: 'Additional raw arguments appended verbatim to `vipm build` (word-split).'
+    required: false
+    default: ''
+
+  # --- optional pre-build stages ---
+  refresh:
+    description: 'Run `vipm refresh` before building (true/false).'
+    required: false
+    default: 'false'
+  refresh_args:
+    description: 'Additional raw arguments for `vipm refresh` (e.g. --no-cache, --force).'
+    required: false
+    default: ''
+  install:
+    description: >-
+      Dependencies to install before building, as a comma-delimited or
+      newline-delimited list. Each entry may be a .vipc, .dragon, .vip, .ogp
+      file, or a package name. Each entry is installed with its own
+      `vipm install` invocation.
+    required: false
+    default: ''
+  install_args:
+    description: 'Additional raw arguments applied to every `vipm install` (e.g. --upgrade).'
+    required: false
+    default: ''
+
+  # --- output handling ---
+  output_directory:
+    description: 'If set, built .vip file(s) are copied into this directory.'
+    required: false
+    default: ''
+
+  # --- VIPM provisioning (detect, install if absent) ---
+  install_vipm:
+    description: 'When to install VIPM: auto (install only if missing), always, or never.'
+    required: false
+    default: 'auto'
+  vipm_release_type:
+    description: 'VIPM release channel to install from: develop, preview, or stable.'
+    required: false
+    default: 'stable'
+  vipm_version:
+    description: 'VIPM version to install: "latest" or an exact version (e.g. 25.3.3042).'
+    required: false
+    default: 'latest'
+  vipm_cli:
+    description: 'Explicit path to the VIPM CLI. When empty, it is auto-detected.'
+    required: false
+    default: ''
+  community_edition:
+    description: >-
+      Build with VIPM Community Edition (exports VIPM_COMMUNITY_EDITION=true).
+      Set to false for VIPM Pro.
+    required: false
+    default: 'true'
+
+outputs:
+  vip_path:
+    description: 'Path to the primary built .vip file (empty if none was produced).'
+    value: ${{ steps.build.outputs.vip_path }}
+  vip_paths:
+    description: 'Newline-delimited list of all .vip files produced by the build.'
+    value: ${{ steps.build.outputs.vip_paths }}
+  labview_version:
+    description: 'The LabVIEW version (year) actually used for the build.'
+    value: ${{ steps.resolve.outputs.labview_version }}
+  vipm_version:
+    description: 'The version of the VIPM CLI used.'
+    value: ${{ steps.vipm.outputs.vipm_version }}
+  status:
+    description: 'Build status: success or failed.'
+    value: ${{ steps.build.outputs.status }}
+
+runs:
+  using: 'composite'
+  steps:
+
+    - name: Resolve build configuration
+      id: resolve
+      shell: bash
+      working-directory: ${{ inputs.working_directory }}
+      env:
+        PATH_IN: ${{ inputs.path }}
+        LV_VERSION_IN: ${{ inputs.labview_version }}
+        BITNESS_IN: ${{ inputs.labview_bitness }}
+        COMMUNITY_EDITION_IN: ${{ inputs.community_edition }}
+      run: |
+        set -euo pipefail
+
+        is_true() { case "$(printf '%s' "${1:-}" | tr '[:upper:]' '[:lower:]')" in true|1|yes|on|y) return 0;; *) return 1;; esac; }
+
+        # This action targets Linux LabVIEW containers only.
+        if [ "$(uname -s)" != "Linux" ]; then
+          echo "::error::action-vipm-build supports Linux LabVIEW containers only (got $(uname -s))."
+          exit 1
+        fi
+
+        # Enumerate the LabVIEW versions installed in the container so we can
+        # both default to one and validate any requested version against reality.
+        installed=()
+        for d in /usr/local/natinst/LabVIEW-*; do
+          [ -d "$d" ] || continue
+          y="$(printf '%s' "$(basename "$d")" | sed -nE 's/^LabVIEW-([0-9]{4}).*/\1/p')"
+          [ -n "$y" ] && installed+=("$y")
+        done
+        mapfile -t installed < <(printf '%s\n' "${installed[@]:-}" | grep -E '^[0-9]{4}$' | sort -ru || true)
+
+        if [ "${#installed[@]}" -eq 0 ]; then
+          echo "::error::No LabVIEW installation found under /usr/local/natinst/LabVIEW-*. Run this action inside a LabVIEW Linux container (e.g. nationalinstruments/labview:<tag>)."
+          exit 1
+        fi
+        echo "Installed LabVIEW version(s): ${installed[*]}"
+
+        # Bitness.
+        case "$BITNESS_IN" in
+          32|64) BITNESS="$BITNESS_IN" ;;
+          "") BITNESS=64 ;;
+          *) echo "::error::Invalid labview_bitness '$BITNESS_IN'. Valid values: 32, 64."; exit 1 ;;
+        esac
+
+        # Resolve and validate the requested LabVIEW version.
+        REQ="$LV_VERSION_IN"
+        if [ -z "$REQ" ]; then
+          YEAR="${installed[0]}"
+          echo "labview_version not specified; using highest installed: $YEAR"
+        else
+          if printf '%s' "$REQ" | grep -qE '^[0-9]{4}$'; then
+            YEAR="$REQ"
+          elif printf '%s' "$REQ" | grep -qE '^[0-9]{1,2}(\.[0-9]+)*$'; then
+            # LabVIEW version number (e.g. 20.0, 24.1) -> calendar year (2000 + major).
+            YEAR="$((2000 + ${REQ%%.*}))"
+          else
+            echo "::error::Invalid labview_version '$REQ'. Use a year (e.g. 2020) or a LabVIEW version number (e.g. 20.0). Installed: ${installed[*]}"
+            exit 1
+          fi
+          match=false
+          for y in "${installed[@]}"; do [ "$y" = "$YEAR" ] && match=true && break; done
+          if [ "$match" != true ]; then
+            echo "::error::Requested LabVIEW '$REQ' (year $YEAR) is not installed in this container. Installed version(s): ${installed[*]}. Choose one of those, or use a container image that includes LabVIEW $YEAR."
+            exit 1
+          fi
+        fi
+
+        # Locate the labview executable for the resolved year + bitness.
+        LV_BIN=""
+        for cand in "/usr/local/natinst/LabVIEW-$YEAR-$BITNESS/labview" "/usr/local/natinst/LabVIEW-$YEAR/labview"; do
+          [ -x "$cand" ] && { LV_BIN="$cand"; break; }
+        done
+        if [ -z "$LV_BIN" ]; then
+          echo "::error::LabVIEW $YEAR is installed but no executable was found for bitness $BITNESS (looked for LabVIEW-$YEAR-$BITNESS/labview). Check the labview_bitness input."
+          exit 1
+        fi
+
+        # Resolve the build spec: a file, or a directory holding exactly one .vipb/.lvproj.
+        SPEC=""
+        if [ -f "$PATH_IN" ]; then
+          SPEC="$PATH_IN"
+        elif [ -d "$PATH_IN" ]; then
+          mapfile -t found < <(find "$PATH_IN" -maxdepth 1 -name '*.vipb' | sort || true)
+          if [ "${#found[@]}" -eq 0 ]; then
+            mapfile -t found < <(find "$PATH_IN" -maxdepth 1 -name '*.lvproj' | sort || true)
+          fi
+          if [ "${#found[@]}" -eq 1 ]; then
+            SPEC="${found[0]}"
+          elif [ "${#found[@]}" -eq 0 ]; then
+            echo "::error::No .vipb or .lvproj found in directory '$PATH_IN'. Point 'path' at the build spec file or a directory containing one."
+            exit 1
+          else
+            echo "::error::Multiple build specs found in '$PATH_IN': ${found[*]}. Set 'path' to a single .vipb/.lvproj file."
+            exit 1
+          fi
+        else
+          echo "::error::path '$PATH_IN' was not found (relative to working_directory '${PWD}')."
+          exit 1
+        fi
+        SPEC="$(realpath "$SPEC")"
+
+        echo "LabVIEW year:   $YEAR"
+        echo "LabVIEW bitness: $BITNESS"
+        echo "LabVIEW binary: $LV_BIN"
+        echo "Build spec:     $SPEC"
+
+        {
+          echo "VIPM_LV_YEAR=$YEAR"
+          echo "VIPM_LV_BITNESS=$BITNESS"
+          echo "VIPM_LV_BIN=$LV_BIN"
+          echo "VIPM_BUILD_SPEC=$SPEC"
+          echo "VIPM_NONINTERACTIVE=1"
+          echo "NO_COLOR=1"
+        } >> "$GITHUB_ENV"
+        if is_true "$COMMUNITY_EDITION_IN"; then echo "VIPM_COMMUNITY_EDITION=true" >> "$GITHUB_ENV"; fi
+
+        echo "labview_version=$YEAR" >> "$GITHUB_OUTPUT"
+
+    - name: Ensure VIPM CLI
+      id: vipm
+      shell: bash
+      env:
+        INSTALL_VIPM_MODE: ${{ inputs.install_vipm }}
+        VIPM_RELEASE_TYPE: ${{ inputs.vipm_release_type }}
+        VIPM_VERSION_IN: ${{ inputs.vipm_version }}
+        VIPM_CLI_IN: ${{ inputs.vipm_cli }}
+      run: |
+        set -euo pipefail
+
+        # Validate the VIPM-related inputs up front so typos fail fast with the valid set.
+        case "$INSTALL_VIPM_MODE" in auto|always|never) ;; *) echo "::error::Invalid install_vipm '$INSTALL_VIPM_MODE'. Valid: auto, always, never."; exit 1 ;; esac
+        case "$VIPM_RELEASE_TYPE" in develop|preview|stable) ;; *) echo "::error::Invalid vipm_release_type '$VIPM_RELEASE_TYPE'. Valid: develop, preview, stable."; exit 1 ;; esac
+        # Accept dotted versions (25.3.3042 / 25.3.0.2940) and the Linux build-suffix form (26.3.0-3859).
+        if [ "$VIPM_VERSION_IN" != "latest" ] && ! printf '%s' "$VIPM_VERSION_IN" | grep -qE '^[0-9]+(\.[0-9]+){1,3}(-[0-9]+)?$'; then
+          echo "::error::Invalid vipm_version '$VIPM_VERSION_IN'. Use 'latest' or a version like 25.3.3042, 25.3.0.2940, or 26.3.0-3859."
+          exit 1
+        fi
+
+        # Locate an existing VIPM CLI.
+        VIPM_CLI=""
+        if [ -n "$VIPM_CLI_IN" ]; then
+          VIPM_CLI="$VIPM_CLI_IN"
+        elif command -v vipm >/dev/null 2>&1; then
+          VIPM_CLI="$(command -v vipm)"
+        elif [ -x /usr/local/jki/vipm/support/vipm ]; then
+          VIPM_CLI="/usr/local/jki/vipm/support/vipm"
+        fi
+
+        need_install=false
+        case "$INSTALL_VIPM_MODE" in
+          always) need_install=true ;;
+          never)  if [ -z "$VIPM_CLI" ]; then echo "::error::VIPM CLI not found and install_vipm=never. Install VIPM first or set install_vipm to auto/always."; exit 1; fi ;;
+          auto)   [ -z "$VIPM_CLI" ] && need_install=true ;;
+        esac
+
+        if [ "$need_install" = true ]; then
+          echo "Installing VIPM (release: $VIPM_RELEASE_TYPE, version: $VIPM_VERSION_IN)"
+          SUDO=""; [ "$(id -u)" -ne 0 ] && SUDO="sudo"
+          command -v wget >/dev/null 2>&1 || { $SUDO apt-get update && $SUDO apt-get install -y wget; }
+
+          if [ "$VIPM_RELEASE_TYPE" = "stable" ]; then
+            if [ "$VIPM_VERSION_IN" = "latest" ]; then
+              URL="https://traffic.libsyn.com/secure/jkinc/vipm_latest_amd64.deb"
+            else
+              URL="https://traffic.libsyn.com/secure/jkinc/vipm_${VIPM_VERSION_IN}_amd64.deb"
+            fi
+          else
+            URL="https://packages.jki.net/vipm/${VIPM_RELEASE_TYPE}/vipm_${VIPM_VERSION_IN}_amd64.deb"
+          fi
+
+          TMP="$(mktemp -d)"
+          DEB="$TMP/$(basename "$URL")"
+          echo "Downloading $URL"
+          if ! wget -q -O "$DEB" "$URL"; then echo "::error::Failed to download VIPM from $URL"; rm -rf "$TMP"; exit 1; fi
+          $SUDO dpkg -i "$DEB" || $SUDO apt-get -f install -y
+          rm -rf "$TMP"
+
+          if command -v vipm >/dev/null 2>&1; then VIPM_CLI="$(command -v vipm)"; else VIPM_CLI="/usr/local/jki/vipm/support/vipm"; fi
+        fi
+
+        if [ ! -x "$VIPM_CLI" ] && ! command -v "$VIPM_CLI" >/dev/null 2>&1; then
+          echo "::error::VIPM CLI not usable at '$VIPM_CLI'."; exit 1
+        fi
+
+        VER="$("$VIPM_CLI" --version 2>/dev/null | head -n1 || true)"
+        echo "Using VIPM CLI: $VIPM_CLI ($VER)"
+        echo "VIPM_CLI=$VIPM_CLI" >> "$GITHUB_ENV"
+        echo "vipm_version=$VER" >> "$GITHUB_OUTPUT"
+
+    - name: Set up LabVIEW container environment
+      shell: bash
+      run: |
+        set -euo pipefail
+
+        # The NI LabVIEW container ships its config under /root, but GitHub Actions
+        # sets HOME to /github/home; copy it across so VIPM/LabVIEW find their config.
+        if [ -d /root/natinst ] && [ "${HOME:-}" != "/root" ] && [ ! -e "${HOME}/natinst" ]; then
+          cp -R /root/natinst "${HOME}/natinst"
+          chown -R "$(id -u):$(id -g)" "${HOME}/natinst" || true
+        fi
+
+        # A small, idempotent helper sourced by the refresh/install/build steps to
+        # ensure the headless display and LabVIEW are running before any VIPM command.
+        # See https://docs.vipm.io/preview/cli/docker/
+        ENV_SCRIPT="${RUNNER_TEMP:-/tmp}/vipm-build-env.sh"
+        cat > "$ENV_SCRIPT" <<'EOF'
+        is_true() { case "$(printf '%s' "${1:-}" | tr '[:upper:]' '[:lower:]')" in true|1|yes|on|y) return 0;; *) return 1;; esac; }
+
+        export DISPLAY="${VIPM_DISPLAY:-:99}"
+
+        # VIPM commands that talk to LabVIEW need a display server on Linux.
+        if ! pgrep -x Xvfb >/dev/null 2>&1; then
+          Xvfb "$DISPLAY" -screen 0 1280x720x24 -ac +extension GLX +render -noreset >/tmp/xvfb.log 2>&1 &
+        fi
+
+        # Without this marker file the LabVIEW Runtime Engine may not start in a container.
+        mkdir -p /tmp/natinst && echo "1" > /tmp/natinst/LVContainer.txt
+
+        # Build/install/refresh need LabVIEW running in the background; launch it once.
+        if [ -n "${VIPM_LV_BIN:-}" ] && ! pgrep -f "$VIPM_LV_BIN" >/dev/null 2>&1; then
+          "$VIPM_LV_BIN" --headless >/tmp/labview.log 2>&1 &
+        fi
+        EOF
+
+        echo "VIPM_ENV_SCRIPT=$ENV_SCRIPT" >> "$GITHUB_ENV"
+
+        # Start the display + LabVIEW early so they are warm by the time we build.
+        source "$ENV_SCRIPT"
+        echo "$(pgrep -x Xvfb >/dev/null && echo "Xvfb running (DISPLAY=:99)" || echo "::warning::Xvfb did not start; see /tmp/xvfb.log")"
+
+    - name: VIPM refresh
+      if: ${{ inputs.refresh == 'true' }}
+      shell: bash
+      working-directory: ${{ inputs.working_directory }}
+      env:
+        REFRESH_ARGS: ${{ inputs.refresh_args }}
+        VERBOSE_IN: ${{ inputs.verbose }}
+        SHOW_PROGRESS_IN: ${{ inputs.show_progress }}
+      run: |
+        set -euo pipefail
+        source "$VIPM_ENV_SCRIPT"
+        ARGS=()
+        is_true "$VERBOSE_IN" && ARGS+=(--verbose) || true
+        is_true "$SHOW_PROGRESS_IN" && ARGS+=(--show-progress) || true
+        echo "+ vipm refresh ${ARGS[*]:-} $REFRESH_ARGS"
+        "$VIPM_CLI" refresh "${ARGS[@]}" $REFRESH_ARGS
+
+    - name: VIPM install dependencies
+      if: ${{ inputs.install != '' }}
+      shell: bash
+      working-directory: ${{ inputs.working_directory }}
+      env:
+        INSTALL_IN: ${{ inputs.install }}
+        INSTALL_ARGS: ${{ inputs.install_args }}
+        VERBOSE_IN: ${{ inputs.verbose }}
+        SHOW_PROGRESS_IN: ${{ inputs.show_progress }}
+      run: |
+        set -euo pipefail
+        source "$VIPM_ENV_SCRIPT"
+
+        COMMON=(--labview-version "$VIPM_LV_YEAR" --labview-bitness "$VIPM_LV_BITNESS")
+        is_true "$VERBOSE_IN" && COMMON+=(--verbose) || true
+        is_true "$SHOW_PROGRESS_IN" && COMMON+=(--show-progress) || true
+
+        # Accept a comma-delimited or newline-delimited list of install targets.
+        had_entry=false
+        # `|| [ -n "$raw" ]` so a final entry without a trailing newline is not dropped.
+        while IFS= read -r raw || [ -n "$raw" ]; do
+          entry="$(printf '%s' "$raw" | sed -E 's/^[[:space:]]+//; s/[[:space:]]+$//')"
+          [ -z "$entry" ] && continue
+          had_entry=true
+          echo "::group::vipm install $entry"
+          "$VIPM_CLI" install "$entry" "${COMMON[@]}" $INSTALL_ARGS
+          echo "::endgroup::"
+        done < <(printf '%s' "$INSTALL_IN" | tr ',' '\n')
+        [ "$had_entry" = true ] || echo "No install entries after parsing; nothing to do."
+
+    - name: VIPM build
+      id: build
+      shell: bash
+      working-directory: ${{ inputs.working_directory }}
+      env:
+        VERSION_NUMBER: ${{ inputs.version_number }}
+        BUILD_NUMBER: ${{ inputs.build_number }}
+        DEBUG_IN: ${{ inputs.debug }}
+        NO_DEPS_IN: ${{ inputs.no_deps }}
+        REBUILD_DEPS_IN: ${{ inputs.rebuild_deps }}
+        ALLOW_DRIFT_IN: ${{ inputs.allow_package_drift }}
+        LVPROJ_BUILD_SPEC: ${{ inputs.lvproj_build_spec }}
+        LVPROJ_TARGET: ${{ inputs.lvproj_target }}
+        TIMEOUT_IN: ${{ inputs.timeout }}
+        SHOW_PROGRESS_IN: ${{ inputs.show_progress }}
+        VERBOSE_IN: ${{ inputs.verbose }}
+        EXTRA_ARGS: ${{ inputs.extra_args }}
+        OUTPUT_DIR: ${{ inputs.output_directory }}
+      run: |
+        set -euo pipefail
+        source "$VIPM_ENV_SCRIPT"
+
+        add_flag() { if is_true "${2:-}"; then ARGS+=("$1"); fi; }
+        add_opt()  { if [ -n "${2:-}" ]; then ARGS+=("$1" "$2"); fi; }
+
+        ARGS=(build "$VIPM_BUILD_SPEC" --labview-version "$VIPM_LV_YEAR" --labview-bitness "$VIPM_LV_BITNESS")
+        add_opt  --version-number      "$VERSION_NUMBER"
+        add_opt  --build-number        "$BUILD_NUMBER"
+        add_flag --debug               "$DEBUG_IN"
+        add_flag --no-deps             "$NO_DEPS_IN"
+        add_flag --rebuild-deps        "$REBUILD_DEPS_IN"
+        add_flag --allow-package-drift "$ALLOW_DRIFT_IN"
+        add_opt  --lvproj-build-spec   "$LVPROJ_BUILD_SPEC"
+        add_opt  --lvproj-target       "$LVPROJ_TARGET"
+        add_opt  --timeout             "$TIMEOUT_IN"
+        add_flag --show-progress       "$SHOW_PROGRESS_IN"
+        add_flag --verbose             "$VERBOSE_IN"
+
+        # Sentinel lets us identify which .vip files this build produced/updated.
+        SENTINEL="${RUNNER_TEMP:-/tmp}/vipm_build_sentinel"
+        : > "$SENTINEL"
+
+        echo "+ vipm ${ARGS[*]} $EXTRA_ARGS"
+        set +e
+        "$VIPM_CLI" "${ARGS[@]}" $EXTRA_ARGS
+        rc=$?
+        set -e
+        if [ "$rc" -ne 0 ]; then
+          echo "::error::vipm build failed (exit code $rc)."
+          echo "status=failed" >> "$GITHUB_OUTPUT"
+          exit "$rc"
+        fi
+
+        # Collect .vip files produced/updated since the sentinel.
+        roots=("${GITHUB_WORKSPACE:-$PWD}")
+        [ -n "$OUTPUT_DIR" ] && [ -d "$OUTPUT_DIR" ] && roots+=("$OUTPUT_DIR")
+        mapfile -t VIPS < <(find "${roots[@]}" -name '*.vip' -newer "$SENTINEL" 2>/dev/null | sort -u || true)
+
+        if [ "${#VIPS[@]}" -eq 0 ]; then
+          echo "::warning::vipm build reported success but no .vip file was detected under ${roots[*]}."
+        fi
+
+        if [ -n "$OUTPUT_DIR" ] && [ "${#VIPS[@]}" -gt 0 ]; then
+          mkdir -p "$OUTPUT_DIR"
+          copied=()
+          for v in "${VIPS[@]}"; do
+            dest="$OUTPUT_DIR/$(basename "$v")"
+            if [ "$(realpath "$v")" != "$(realpath -m "$dest")" ]; then cp -f "$v" "$dest"; fi
+            copied+=("$(realpath -m "$dest")")
+          done
+          VIPS=("${copied[@]}")
+        fi
+
+        if [ "${#VIPS[@]}" -gt 0 ]; then
+          echo "vip_path=${VIPS[0]}" >> "$GITHUB_OUTPUT"
+          { echo "vip_paths<<__VIPM_EOF__"; printf '%s\n' "${VIPS[@]}"; echo "__VIPM_EOF__"; } >> "$GITHUB_OUTPUT"
+        else
+          echo "vip_path=" >> "$GITHUB_OUTPUT"
+          { echo "vip_paths<<__VIPM_EOF__"; echo "__VIPM_EOF__"; } >> "$GITHUB_OUTPUT"
+        fi
+        echo "status=success" >> "$GITHUB_OUTPUT"
+
+        {
+          echo "### VIPM Build"
+          echo ""
+          echo "- LabVIEW: \`$VIPM_LV_YEAR\` (${VIPM_LV_BITNESS}-bit)"
+          echo "- Spec: \`$VIPM_BUILD_SPEC\`"
+          if [ "${#VIPS[@]}" -gt 0 ]; then
+            echo "- Package(s):"
+            for v in "${VIPS[@]}"; do echo "  - \`$v\`"; done
+          else
+            echo "- Package(s): none detected"
+          fi
+        } >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
+
+        echo "Built: ${VIPS[*]:-<none>}"

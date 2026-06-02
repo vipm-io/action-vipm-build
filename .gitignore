@@ -1,0 +1,9 @@
+# Built VI Packages
+*.vip
+
+# Action test output
+dist/
+
+# OS / editor cruft
+.DS_Store
+Thumbs.db
