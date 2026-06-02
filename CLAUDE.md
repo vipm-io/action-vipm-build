@@ -28,6 +28,10 @@ The action runs inside the LabVIEW container the *caller* declares via `containe
 - **Output `.vip` discovery** uses `find -newer "$SENTINEL"` rooted at `$GITHUB_WORKSPACE` (and `output_directory`) because the output folder is governed by the `.vipb`, not a CLI flag.
 - **Paths persist across steps via `$GITHUB_ENV`; processes (Xvfb, headless LabVIEW) persist because they run in the same container across composite steps.**
 
+## Versioning policy
+
+This repo publishes **only exact, immutable version tags** (e.g. `v0.0.0`). It deliberately does **not** create or move floating `v0` / `v0.0` tags, so consumers must pin to an exact version (or, stronger, a commit SHA). **Do not create `v0`/`v0.0` tags.** This is a deliberate supply-chain hardening choice; the tradeoff is no automatic patch adoption (consumers use Dependabot to bump pins).
+
 ## Reference
 
 - VIPM CLI: https://docs.vipm.io/preview/cli/ (and `command-reference/`)

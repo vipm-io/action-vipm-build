@@ -27,7 +27,7 @@ jobs:
 
       - name: Build VI Package
         id: build
-        uses: vipm-io/action-vipm-build@v1
+        uses: vipm-io/action-vipm-build@v0.0.0
         with:
           path: source            # a .vipb/.lvproj file, or a dir containing one
           refresh: 'true'
@@ -151,6 +151,22 @@ jobs:
           path: source
           refresh: 'true'
 ```
+
+## Versioning & pinning
+
+This action publishes **only exact, immutable version tags** (e.g. `v0.0.0`). It intentionally does **not** publish moving `v0` / `v0.0` tags, so you must pin to an exact version:
+
+```yaml
+- uses: vipm-io/action-vipm-build@v0.0.0
+```
+
+For the strongest supply-chain guarantee, pin to a full-length commit SHA — a tag can be moved or deleted, a SHA cannot — and let [Dependabot](https://docs.github.com/en/code-security/dependabot/working-with-dependabot/keeping-your-actions-up-to-date-with-dependabot) keep it current:
+
+```yaml
+- uses: vipm-io/action-vipm-build@<commit-sha>  # v0.0.0
+```
+
+Because no floating tag is published, updates are never silent — you adopt a new release by bumping the pin.
 
 ## Requirements
 
