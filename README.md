@@ -100,7 +100,7 @@ Boolean inputs accept any truthy value (`true`/`1`/`yes`/`on`). Each maps to one
 | `output_directory` | If set, built `.vip` file(s) are copied here. | `''` |
 | `install_vipm` | When to install VIPM: `auto` (only if missing), `always`, or `never`. | `auto` |
 | `vipm_release_type` | VIPM channel: `develop`, `preview`, or `stable`. | `stable` |
-| `vipm_version` | `latest` or an exact version (`25.3.3042`, `25.3.0.2940`, or `26.3.0-3859`). Validated. | `latest` |
+| `vipm_version` | `latest` (latest on the selected channel), a channel alias (`latest_preview`, `latest_develop`), or an exact version (`25.3.3042`, `25.3.0.2940`, or `26.3.0-3859`). Validated. | `latest` |
 | `vipm_cli` | Explicit path to the VIPM CLI (skips auto-detection). | `''` |
 | `community_edition` | Build with VIPM Community Edition (exports `VIPM_COMMUNITY_EDITION=true`). Set `false` for VIPM Pro. | `true` |
 
@@ -177,7 +177,7 @@ Because no floating tag is published, updates are never silent — you adopt a n
 
 - **"No LabVIEW installation found"** — the job is not running inside a LabVIEW container. Set `container:` to a `nationalinstruments/labview:<tag>` image.
 - **"Requested LabVIEW … is not installed"** — the action lists what *is* installed; pick one of those, or change the container image.
-- **VIPM install fails on the default `stable` channel** — VIPM's Linux `.deb` builds are currently published on the `preview`/`develop` channels. Set `vipm_release_type: preview` and optionally pin `vipm_version` (e.g. `26.3.0-3859`).
+- **VIPM install fails on the default `stable` channel** — VIPM's Linux `.deb` builds are currently published on the `preview`/`develop` channels. Set `vipm_release_type: preview` to track the latest preview (`vipm_version` defaults to `latest`, which resolves to that channel's `latest_preview` build), or pin an exact build with `vipm_version` (e.g. `26.3.1-3977`).
 - **Build can't find a package** — set `refresh: 'true'` so the package index is current before installing/building.
 - **A `.vip` wasn't detected** — the output location is governed by the `.vipb`'s `<Library_Output_Folder>`; point `output_directory` where you expect it, or check the build log.
 

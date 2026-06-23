@@ -120,7 +120,9 @@ inputs:
     required: false
     default: 'stable'
   vipm_version:
-    description: 'VIPM version to install: "latest" or an exact version (e.g. 25.3.3042).'
+    description: >-
+      VIPM version to install: "latest" (latest on the selected channel),
+      a channel alias like "latest_preview", or an exact version (e.g. 25.3.3042).
     required: false
     default: 'latest'
   vipm_cli:
@@ -286,9 +288,12 @@ runs:
         # Validate the VIPM-related inputs up front so typos fail fast with the valid set.
         case "$INSTALL_VIPM_MODE" in auto|always|never) ;; *) echo "::error::Invalid install_vipm '$INSTALL_VIPM_MODE'. Valid: auto, always, never."; exit 1 ;; esac
         case "$VIPM_RELEASE_TYPE" in develop|preview|stable) ;; *) echo "::error::Invalid vipm_release_type '$VIPM_RELEASE_TYPE'. Valid: develop, preview, stable."; exit 1 ;; esac
-        # Accept dotted versions (25.3.3042 / 25.3.0.2940) and the Linux build-suffix form (26.3.0-3859).
-        if [ "$VIPM_VERSION_IN" != "latest" ] && ! printf '%s' "$VIPM_VERSION_IN" | grep -qE '^[0-9]+(\.[0-9]+){1,3}(-[0-9]+)?$'; then
-          echo "::error::Invalid vipm_version '$VIPM_VERSION_IN'. Use 'latest' or a version like 25.3.3042, 25.3.0.2940, or 26.3.0-3859."
+        # Accept: 'latest', a channel-specific 'latest_<develop|preview|stable>' alias,
+        # dotted versions (25.3.3042 / 25.3.0.2940), or the Linux build-suffix form (26.3.0-3859).
+        if [ "$VIPM_VERSION_IN" != "latest" ] \
+           && ! printf '%s' "$VIPM_VERSION_IN" | grep -qE '^latest_(develop|preview|stable)$' \
+           && ! printf '%s' "$VIPM_VERSION_IN" | grep -qE '^[0-9]+(\.[0-9]+){1,3}(-[0-9]+)?$'; then
+          echo "::error::Invalid vipm_version '$VIPM_VERSION_IN'. Use 'latest', 'latest_preview', or a version like 25.3.3042, 25.3.0.2940, or 26.3.0-3859."
           exit 1
         fi
 
@@ -321,7 +326,11 @@ runs:
               URL="https://traffic.libsyn.com/secure/jkinc/vipm_${VIPM_VERSION_IN}_amd64.deb"
             fi
           else
-            URL="https://packages.jki.net/vipm/${VIPM_RELEASE_TYPE}/vipm_${VIPM_VERSION_IN}_amd64.deb"
+            # The preview/develop channels publish a channel-specific "latest_<channel>"
+            # alias rather than a bare "latest", so map "latest" to it for those channels.
+            VIPM_VERSION="$VIPM_VERSION_IN"
+            [ "$VIPM_VERSION" = "latest" ] && VIPM_VERSION="latest_${VIPM_RELEASE_TYPE}"
+            URL="https://packages.jki.net/vipm/${VIPM_RELEASE_TYPE}/vipm_${VIPM_VERSION}_amd64.deb"
           fi
 
           TMP="$(mktemp -d)"
